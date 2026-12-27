@@ -1,19 +1,27 @@
 
+"""
+evaluate.py - Evaluate all four FraudLens models.
+
+Run from the project root:
+    python -m src.evaluate
+"""
+
+import os
+
 import matplotlib
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from pathlib import Path
-
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
     recall_score,
     f1_score,
+    roc_auc_score,
+    average_precision_score,
     confusion_matrix,
-    ConfusionMatrixDisplay,
     classification_report
 )
 
@@ -21,119 +29,147 @@ from src.preprocess import get_train_test_data
 from src.models import train_all_models
 
 
-# PART A: Calculate evaluation metrics
-def get_metrics(y_true, y_pred):
+FIG_DIR = os.path.join("reports", "figures")
+RESULTS_PATH = os.path.join("reports", "results.csv")
 
-    accuracy = accuracy_score(y_true, y_pred)
-    precision = precision_score(y_true, y_pred, zero_division=0)
-    recall = recall_score(y_true, y_pred, zero_division=0)
-    f1 = f1_score(y_true, y_pred, zero_division=0)
+
+# PART A: Calculate six evaluation metrics
+def get_metrics(y_true, y_pred, y_score):
 
     return {
-        "accuracy": accuracy,
-        "precision": precision,
-        "recall": recall,
-        "f1": f1
+        "accuracy": accuracy_score(y_true, y_pred),
+        "precision": precision_score(y_true, y_pred, zero_division=0),
+        "recall": recall_score(y_true, y_pred, zero_division=0),
+        "f1": f1_score(y_true, y_pred, zero_division=0),
+        "roc_auc": roc_auc_score(y_true, y_score),
+        "pr_auc": average_precision_score(y_true, y_score)
     }
 
 
-# PART B: Plot and save confusion matrix
-def plot_confusion_matrix(y_true, y_pred, model_name):
+# PART B: Plot confusion matrix
+def plot_confusion_matrix(matrix, name):
 
-    cm = confusion_matrix(y_true, y_pred)
+    plt.figure(figsize=(4.5, 4))
+    plt.imshow(matrix, cmap="Blues")
+    plt.title(f"Confusion Matrix - {name}")
 
-    display = ConfusionMatrixDisplay(
-        confusion_matrix=cm,
-        display_labels=["Legitimate", "Fraud"]
-    )
+    plt.xticks([0, 1], ["Legitimate", "Fraud"])
+    plt.yticks([0, 1], ["Legitimate", "Fraud"])
 
-    display.plot(cmap="Blues", values_format="d")
-    plt.title(f"Confusion Matrix - {model_name}")
+    plt.xlabel("Predicted")
+    plt.ylabel("Actual")
+
+    for row in range(2):
+        for col in range(2):
+            colour = (
+                "white"
+                if matrix[row, col] > matrix.max() / 2
+                else "black"
+            )
+
+            plt.text(
+                col, row, matrix[row, col],
+                ha="center", va="center",
+                color=colour
+            )
+
     plt.tight_layout()
 
-    figures_dir = Path("reports/figures")
-    figures_dir.mkdir(parents=True, exist_ok=True)
+    os.makedirs(FIG_DIR, exist_ok=True)
 
-    filename = (
-        model_name.lower()
+    file_name = (
+        name.lower()
         .replace(" ", "_")
         .replace("(", "")
         .replace(")", "")
     )
 
-    save_path = figures_dir / f"confusion_{filename}.png"
+    plt.savefig(
+        os.path.join(FIG_DIR, f"confusion_{file_name}.png"),
+        dpi=120
+    )
 
-    plt.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.close()
 
-    print(f"Confusion matrix saved: {save_path}")
 
-
-# PART B: Evaluate a model
-def evaluate_model(model, X_test, y_test, model_name):
+# PART C: Evaluate one model
+def evaluate_model(model, X_test, y_test, name):
 
     y_pred = model.predict(X_test)
 
-    print(f"\nClassification Report - {model_name}")
+    # Probability of fraud (class 1)
+    y_score = model.predict_proba(X_test)[:, 1]
+
+    matrix = confusion_matrix(y_test, y_pred)
+
+    tn, fp, fn, tp = matrix.ravel()
+
+    print(f"\n===== {name} =====")
+    print(f"TN={tn} FP={fp} FN={fn} TP={tp}")
 
     print(
         classification_report(
             y_test,
             y_pred,
             target_names=["Legitimate", "Fraud"],
+            digits=3,
             zero_division=0
         )
     )
 
-    plot_confusion_matrix(y_test, y_pred, model_name)
+    plot_confusion_matrix(matrix, name)
 
-    metrics = get_metrics(y_test, y_pred)
+    result = get_metrics(y_test, y_pred, y_score)
 
-    results = {
-        "model": model_name,
-        **metrics
-    }
+    result.update({
+        "model": name,
+        "tn": int(tn),
+        "fp": int(fp),
+        "fn": int(fn),
+        "tp": int(tp)
+    })
 
-    return results
+    return result
 
 
-# PART C: Save results in CSV
+# PART D: Save results in CSV
 def save_results(results):
 
-    reports_dir = Path("reports")
-    reports_dir.mkdir(parents=True, exist_ok=True)
+    columns = [
+        "model", "accuracy", "precision", "recall", "f1",
+        "roc_auc", "pr_auc", "tn", "fp", "fn", "tp"
+    ]
 
-    df = pd.DataFrame(results)
+    table = pd.DataFrame(results)[columns]
 
-    save_path = reports_dir / "results.csv"
-    df.to_csv(save_path, index=False)
+    os.makedirs(os.path.dirname(RESULTS_PATH), exist_ok=True)
 
-    print(f"\nResults saved successfully: {save_path}")
-    print(df)
+    table.to_csv(RESULTS_PATH, index=False)
+
+    return table
 
 
 # MAIN PROGRAM
 if __name__ == "__main__":
 
-    # Load prepared dataset
     X_train, X_test, y_train, y_test = get_train_test_data()
 
-    # Train all three models
+    # Train all four models
     models = train_all_models(X_train, y_train)
 
-    # Evaluate every model
-    all_results = []
+    results = []
 
-    for model_name, model in models.items():
+    # Evaluate each model
+    for name, model in models.items():
 
-        results = evaluate_model(
-            model,
-            X_test,
-            y_test,
-            model_name
+        results.append(
+            evaluate_model(model, X_test, y_test, name)
         )
 
-        all_results.append(results)
+    # Save final results
+    table = save_results(results)
 
-    # Save combined results
-    save_results(all_results)
+    print("\nSummary of all four models:")
+    print(table.round(3).to_string(index=False))
+
+    print("\nSaved:", RESULTS_PATH)
